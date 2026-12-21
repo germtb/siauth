@@ -9,14 +9,40 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	sync "sync"
 	"time"
 
-	"github.com/germtb/sidb"
+	"github.com/germtb/protodb"
 	"golang.org/x/crypto/bcrypt"
-	"google.golang.org/protobuf/proto"
 )
+
+func resolveDBPath(root string, subdirs []string, name string) (string, error) {
+	if root == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		root = filepath.Join(home, ".siauth")
+	}
+	parts := append([]string{root}, subdirs...)
+	dir := filepath.Join(parts...)
+	return filepath.Join(dir, name+".db"), nil
+}
+
+func openDB(root string, subdirs []string, name string) (*protodb.Database, error) {
+	p, err := resolveDBPath(root, subdirs, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+		return nil, err
+	}
+	return protodb.Init(p)
+}
 
 type User struct {
 	Id       int64  // autoincrement
@@ -30,45 +56,14 @@ type Auth struct {
 	pepper     [32]byte
 	namespace  string
 	root       string
-	userDbs    map[string]*sidb.Database
+	userDbs    map[string]*protodb.Database
 	mutex      sync.Mutex
-	tokenStore *sidb.Store[*Token]
-	codeStore  *sidb.Store[*AuthCode]
+	tokenStore *protodb.Store[*Token]
+	codeStore  *protodb.Store[*AuthCode]
 
 	// OIDC support
 	oidcProviders    map[string]*OIDCProvider
 	oidcUserMappings *OIDCUserMappingStore
-}
-
-func serialize[T proto.Message](msg T) ([]byte, error) {
-	return proto.Marshal(msg)
-}
-
-func deserializeToken(data []byte) (*Token, error) {
-	var token Token
-	err := proto.Unmarshal(data, &token)
-	if err != nil {
-		return nil, err
-	}
-	return &token, nil
-}
-
-func deserializeAuthCode(data []byte) (*AuthCode, error) {
-	var code AuthCode
-	err := proto.Unmarshal(data, &code)
-	if err != nil {
-		return nil, err
-	}
-	return &code, nil
-}
-
-func deserializeUser(data []byte) (*ProtoUser, error) {
-	var user ProtoUser
-	err := proto.Unmarshal(data, &user)
-	if err != nil {
-		return nil, err
-	}
-	return &user, nil
 }
 
 func Init(
@@ -85,7 +80,7 @@ func InitWithRoot(
 	root string,
 	oidcProviders ...*OIDCProvider,
 ) (*Auth, error) {
-	tokenDb, err := sidb.InitWithRoot(root, []string{namespace}, "tokens")
+	tokenDb, err := openDB(root, []string{namespace}, "tokens")
 
 	if err != nil {
 		return nil, err
@@ -106,9 +101,9 @@ func InitWithRoot(
 		pepper:           pepper,
 		namespace:        namespace,
 		root:             root,
-		userDbs:          map[string]*sidb.Database{},
-		tokenStore:       sidb.MakeStore(tokenDb, "token", serialize, deserializeToken, nil, nil),
-		codeStore:        sidb.MakeStore(tokenDb, "auth_code", serialize, deserializeAuthCode, nil, nil),
+		userDbs:          map[string]*protodb.Database{},
+		tokenStore:       protodb.MakeStore[*Token](tokenDb, nil),
+		codeStore:        protodb.MakeStore[*AuthCode](tokenDb, nil),
 		oidcProviders:    oidcProviderMap,
 		oidcUserMappings: oidcMappingStore,
 		mutex:            sync.Mutex{},
@@ -140,7 +135,7 @@ type CreateUserParams struct {
 
 var ErrUserExists = errors.New("user already exists")
 
-func (auth *Auth) GetUserDatabase(username string) (*sidb.Database, error) {
+func (auth *Auth) GetUserDatabase(username string) (*protodb.Database, error) {
 	auth.mutex.Lock()
 	db, ok := auth.userDbs[username]
 	auth.mutex.Unlock()
@@ -149,7 +144,7 @@ func (auth *Auth) GetUserDatabase(username string) (*sidb.Database, error) {
 		return db, nil
 	}
 
-	db, err := sidb.InitWithRoot(auth.root, []string{auth.namespace, "users"}, username)
+	db, err := openDB(auth.root, []string{auth.namespace, "users"}, username)
 
 	if err != nil {
 		return nil, err
@@ -166,21 +161,21 @@ func (auth *Auth) GetUserDatabase(username string) (*sidb.Database, error) {
 	return existingDb, nil
 }
 
-func (auth *Auth) GetUserStore(username string) (*sidb.Store[*ProtoUser], error) {
+func (auth *Auth) GetUserStore(username string) (*protodb.Store[*ProtoUser], error) {
 	db, err := auth.GetUserDatabase(username)
 
 	if err != nil {
 		return nil, err
 	}
 
-	return sidb.MakeStore(db, "user", serialize, deserializeUser, nil, nil), nil
+	return protodb.MakeStore[*ProtoUser](db, nil), nil
 }
 
 // UserExists checks if a user has actually been created (not just auto-created by GetUserStore)
 func (auth *Auth) UserExists(username string) (bool, error) {
-	// First check if the database file exists at all (without creating it)
-	if !sidb.DatabaseExistsWithRoot(auth.root, []string{auth.namespace, "users"}, username) {
-		return false, nil
+	p, err := resolveDBPath(auth.root, []string{auth.namespace, "users"}, username)
+	if err != nil || !protodb.DatabaseExists(p) {
+		return false, err
 	}
 
 	// File exists, now check if there's an actual user record
@@ -251,7 +246,7 @@ func (auth *Auth) CreateUser(params CreateUserParams) error {
 		Number:       params.Number,
 	}
 
-	return store.Upsert(sidb.StoreEntryInput[*ProtoUser]{
+	return store.Upsert(protodb.StoreEntryInput[*ProtoUser]{
 		Key:      params.Username,
 		Value:    &protoUser,
 		Grouping: params.Username,
@@ -282,7 +277,7 @@ func (auth *Auth) ValidateToken(
 
 	// Always refresh the token on valid use
 	token.Expiry = time.Now().Add(24 * time.Hour).UnixMilli()
-	err = auth.tokenStore.Upsert(sidb.StoreEntryInput[*Token]{
+	err = auth.tokenStore.Upsert(protodb.StoreEntryInput[*Token]{
 		Key:      token.Code,
 		Value:    token,
 		Grouping: token.Username,
@@ -353,7 +348,7 @@ func (auth *Auth) GenerateAuthCode(username string, clientID string, redirectURI
 	}
 
 	// Upsert into a store keyed like "code:"+code OR use a separate store
-	err = auth.codeStore.Upsert(sidb.StoreEntryInput[*AuthCode]{Key: code, Value: authCode})
+	err = auth.codeStore.Upsert(protodb.StoreEntryInput[*AuthCode]{Key: code, Value: authCode})
 	if err != nil {
 		return nil, err
 	}
@@ -427,7 +422,7 @@ func (auth *Auth) GenerateToken(
 		Expiry:   time.Now().Add(duration).UnixMilli(),
 	}
 
-	err = auth.tokenStore.Upsert(sidb.StoreEntryInput[*Token]{
+	err = auth.tokenStore.Upsert(protodb.StoreEntryInput[*Token]{
 		Key:      token.Code,
 		Value:    token,
 		Grouping: username,
@@ -507,7 +502,7 @@ func (auth *Auth) GeneratePasswordResetToken(username string) (*Token, error) {
 	}
 
 	resetKey := username + "-reset"
-	err = auth.tokenStore.Upsert(sidb.StoreEntryInput[*Token]{
+	err = auth.tokenStore.Upsert(protodb.StoreEntryInput[*Token]{
 		Key:      resetKey,
 		Value:    token,
 		Grouping: username,
@@ -528,7 +523,7 @@ func (auth *Auth) ResetPasswordWithToken(username, tokenValue, newPassword strin
 		return ErrMissingToken
 	}
 
-	if storedToken.Code != tokenValue {
+	if !hmac.Equal([]byte(storedToken.Code), []byte(tokenValue)) {
 		return ErrInvalidToken
 	}
 
@@ -575,7 +570,7 @@ func (auth *Auth) ResetPassword(username, newPassword string) error {
 	// drop all existing tokens for this user
 	go auth.tokenStore.DeleteByGrouping(username)
 
-	return store.Upsert(sidb.StoreEntryInput[*ProtoUser]{
+	return store.Upsert(protodb.StoreEntryInput[*ProtoUser]{
 		Key:   username,
 		Value: protoUser,
 	})
@@ -734,7 +729,7 @@ func (auth *Auth) LoginWithOIDC(ctx context.Context, provider *OIDCProvider, cod
 
 	// Check email verification (security best practice)
 	if !userInfo.EmailVerified && userInfo.Email != "" {
-		logger.Warn("OIDC login with unverified email", "provider", provider.Name, "email", userInfo.Email)
+		slog.Warn("OIDC login with unverified email", "provider", provider.Name, "email", userInfo.Email)
 	}
 
 	// 2. Check if OIDC identity is already mapped
@@ -776,7 +771,7 @@ func (auth *Auth) LoginWithOIDC(ctx context.Context, provider *OIDCProvider, cod
 			return nil, nil, fmt.Errorf("failed to create user: %w", err)
 		}
 
-		logger.Info("Created user via OIDC JIT provisioning", "provider", provider.Name, "username", username, "email", userInfo.Email)
+		slog.Info("Created user via OIDC JIT provisioning", "provider", provider.Name, "username", username, "email", userInfo.Email)
 
 		// Link OIDC identity to new user
 		err = auth.oidcUserMappings.LinkIdentity(provider.Name, userInfo.Sub, username)

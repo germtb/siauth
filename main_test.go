@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/germtb/sidb"
+	"github.com/germtb/protodb"
 )
 
 func Cleanup(siauth *Auth) {
@@ -270,7 +270,7 @@ func TestAuthenticateTokenExpired(t *testing.T) {
 	// Manually expire the token
 	token.Expiry = time.Now().Add(-1 * time.Hour).UnixMilli()
 
-	err = auth.tokenStore.Upsert(sidb.StoreEntryInput[*Token]{
+	err = auth.tokenStore.Upsert(protodb.StoreEntryInput[*Token]{
 		Key:   token.Code,
 		Value: token,
 	})

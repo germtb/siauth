@@ -4,23 +4,19 @@ go 1.24.0
 
 toolchain go1.24.10
 
-require google.golang.org/protobuf v1.36.10
+require google.golang.org/protobuf v1.36.11
 
 require (
 	github.com/coreos/go-oidc/v3 v3.17.0
-	github.com/germtb/sidb v0.3.2
-	github.com/germtb/silogger v0.0.0-20251130220100-0760b4ec3ba8
+	github.com/germtb/protodb v0.1.1-0.20260516092402-3864e8268c0b
 	golang.org/x/crypto v0.43.0
 	golang.org/x/oauth2 v0.32.0
 	google.golang.org/grpc v1.77.0
 )
 
 require (
-	github.com/fatih/color v1.18.0 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.3 // indirect
-	github.com/google/uuid v1.6.0 // indirect
-	github.com/mattn/go-colorable v0.1.13 // indirect
-	github.com/mattn/go-isatty v0.0.20 // indirect
+	github.com/golang/snappy v1.0.0 // indirect
 	github.com/mattn/go-sqlite3 v1.14.32 // indirect
 	golang.org/x/net v0.46.1-0.20251013234738-63d1a5100f82 // indirect
 	golang.org/x/sys v0.37.0 // indirect
