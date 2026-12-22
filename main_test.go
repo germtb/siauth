@@ -4,28 +4,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/germtb/protodb"
 )
 
 func Cleanup(siauth *Auth) {
-	if siauth == nil {
-		return
+	if siauth != nil {
+		_ = siauth.Close()
 	}
-	siauth.tokenStore.DropParentDb()
-	for _, db := range siauth.userDbs {
-		db.Drop()
-	}
+}
+
+func newTestAuth(pepper [32]byte) *Auth {
+	return New(pepper, NewMemoryStore())
 }
 
 func TestInit(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 	if auth == nil {
 		t.Fatal("Auth is nil")
 	}
@@ -33,28 +27,23 @@ func TestInit(t *testing.T) {
 	if auth.pepper != pepper {
 		t.Errorf("Expected pepper %v, got %v", pepper, auth.pepper)
 	}
-	if auth.tokenStore == nil {
-		t.Fatal("Database is nil")
+	if auth.store == nil {
+		t.Fatal("Store is nil")
 	}
 
 }
 
 func TestCreateUser(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
 	params := CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	}
 
-	err = auth.CreateUser(params)
+	err := auth.CreateUser(params)
 	if err != nil {
 		t.Fatalf("CreateUser failed: %v", err)
 	}
@@ -62,20 +51,15 @@ func TestCreateUser(t *testing.T) {
 
 func TestCreateDuplicateUser(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
 	params := CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	}
 
-	err = auth.CreateUser(params)
+	err := auth.CreateUser(params)
 	if err != nil {
 		t.Fatalf("CreateUser failed: %v", err)
 	}
@@ -88,20 +72,15 @@ func TestCreateDuplicateUser(t *testing.T) {
 
 func TestGenerateToken(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
 	params := CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	}
 
-	err = auth.CreateUser(params)
+	err := auth.CreateUser(params)
 	if err != nil {
 		t.Fatalf("CreateUser failed: %v", err)
 	}
@@ -131,13 +110,8 @@ func TestGenerateToken(t *testing.T) {
 
 func TestGenerateTokenNonExistentUser(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
 	token, err := auth.GenerateToken("nonexistentuser")
 	if err == nil {
@@ -155,15 +129,10 @@ func isBetween(t time.Time, start time.Time, end time.Time) bool {
 
 func TestAuthenticateToken(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	})
@@ -203,15 +172,10 @@ func TestAuthenticateToken(t *testing.T) {
 
 func TestAuthenticateTokenInvalid(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	})
@@ -240,15 +204,10 @@ func TestAuthenticateTokenInvalid(t *testing.T) {
 
 func TestAuthenticateTokenExpired(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	})
@@ -270,10 +229,7 @@ func TestAuthenticateTokenExpired(t *testing.T) {
 	// Manually expire the token
 	token.Expiry = time.Now().Add(-1 * time.Hour).UnixMilli()
 
-	err = auth.tokenStore.Upsert(protodb.StoreEntryInput[*Token]{
-		Key:   token.Code,
-		Value: token,
-	})
+	err = auth.store.PutToken(token.Code, token)
 	if err != nil {
 		t.Fatalf("Failed to update token expiry: %v", err)
 	}
@@ -289,15 +245,10 @@ func TestAuthenticateTokenExpired(t *testing.T) {
 
 func TestRefreshToken(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	})
@@ -328,7 +279,7 @@ func TestRefreshToken(t *testing.T) {
 		t.Fatalf("ValidateToken failed: %v", err)
 	}
 
-	refreshedToken, err := auth.tokenStore.Get(token.Code)
+	refreshedToken, err := auth.store.GetToken(token.Code)
 	if err != nil {
 		t.Fatalf("Failed to retrieve token after refresh: %v", err)
 	}
@@ -343,15 +294,10 @@ func TestRefreshToken(t *testing.T) {
 
 func TestRefreshMissingToken(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	})
@@ -370,15 +316,10 @@ func TestRefreshMissingToken(t *testing.T) {
 
 func TestRegenerateToken(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	})
@@ -430,15 +371,10 @@ func TestRegenerateToken(t *testing.T) {
 
 func TestValidatePassword(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	})
@@ -458,15 +394,10 @@ func TestValidatePassword(t *testing.T) {
 
 func TestValidatePasswordInvalid(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	})
@@ -486,13 +417,8 @@ func TestValidatePasswordInvalid(t *testing.T) {
 
 func TestValidatePasswordNonExistentUser(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
 	valid, err := auth.ValidatePassword("nonexistentuser", "password123")
 	if err == nil {
@@ -505,15 +431,10 @@ func TestValidatePasswordNonExistentUser(t *testing.T) {
 
 func TestChangePassword(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	})
@@ -547,15 +468,10 @@ func TestChangePassword(t *testing.T) {
 
 func TestResetPasswordWithToken(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	})
@@ -595,15 +511,10 @@ func TestResetPasswordWithToken(t *testing.T) {
 
 func TestRevokeToken(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	})
@@ -636,15 +547,10 @@ func TestRevokeToken(t *testing.T) {
 
 func TestRevokeMissingToken(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
-	err = auth.RevokeToken("nonexistenttoken")
+	err := auth.RevokeToken("nonexistenttoken")
 
 	if err != ErrMissingToken {
 		t.Fatalf("Expected ErrMissingToken, got: %v", err)
@@ -653,15 +559,10 @@ func TestRevokeMissingToken(t *testing.T) {
 
 func TestGetTokensByUsername(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	})
@@ -694,15 +595,10 @@ func TestGetTokensByUsername(t *testing.T) {
 
 func TestGetTokensByUsernameNoTokens(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	})
@@ -722,13 +618,8 @@ func TestGetTokensByUsernameNoTokens(t *testing.T) {
 
 func TestGetTokensByUsernameNonExistentUser(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
 	tokens, err := auth.GetTokensByUsername("nonexistentuser")
 	if err != nil {
@@ -741,20 +632,15 @@ func TestGetTokensByUsernameNonExistentUser(t *testing.T) {
 
 func TestCreateUserWithInvalidName(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_namespace"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
 	params := CreateUserParams{
 		Username: "invalid user!", // Invalid due to space and exclamation mark
 		Password: "password123",
 	}
 
-	err = auth.CreateUser(params)
+	err := auth.CreateUser(params)
 	if err != ErrInvalidUsername {
 		t.Fatalf("Expected ErrInvalidUsername, got: %v", err)
 	}
@@ -821,16 +707,11 @@ func TestGenerateRandomPassword(t *testing.T) {
 
 func TestOIDCUserMappingIntegration(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_oidc_integration"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
 	// Create a user
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: "testuser",
 		Password: "password123",
 	})
@@ -871,13 +752,8 @@ func TestOIDCUserMappingIntegration(t *testing.T) {
 
 func TestJITUserProvisioningSimulation(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_jit_provisioning"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
 	// Simulate JIT provisioning for new OIDC user
 	email := "newuser@gmail.com"
@@ -885,7 +761,7 @@ func TestJITUserProvisioningSimulation(t *testing.T) {
 	randomPassword := generateRandomPassword()
 
 	// Create user with random password (OIDC-only account)
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: username,
 		Password: randomPassword,
 		Email:    &email,
@@ -901,12 +777,7 @@ func TestJITUserProvisioningSimulation(t *testing.T) {
 	}
 
 	// Verify user was created
-	store, err := auth.GetUserStore(username)
-	if err != nil {
-		t.Fatalf("Failed to get user store: %v", err)
-	}
-
-	user, err := store.Get(username)
+	user, err := auth.store.GetUser(username)
 	if err != nil {
 		t.Fatalf("Failed to get user: %v", err)
 	}
@@ -936,17 +807,12 @@ func TestJITUserProvisioningSimulation(t *testing.T) {
 
 func TestUsernameCollisionHandling(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_collision"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
 	// Create a user with the base username
 	baseUsername := "john_doe"
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: baseUsername,
 		Password: "password123",
 	})
@@ -982,14 +848,12 @@ func TestUsernameCollisionHandling(t *testing.T) {
 	}
 
 	// Verify both users exist
-	store1, _ := auth.GetUserStore(baseUsername)
-	user1, _ := store1.Get(baseUsername)
+	user1, _ := auth.store.GetUser(baseUsername)
 	if user1 == nil {
 		t.Error("Base user not found")
 	}
 
-	store2, _ := auth.GetUserStore(usernameWithSuffix)
-	user2, _ := store2.Get(usernameWithSuffix)
+	user2, _ := auth.store.GetUser(usernameWithSuffix)
 	if user2 == nil {
 		t.Error("User with suffix not found")
 	}
@@ -997,17 +861,12 @@ func TestUsernameCollisionHandling(t *testing.T) {
 
 func TestMultipleOIDCProvidersForSameUser(t *testing.T) {
 	pepper := [32]byte{}
-	namespace := "test_multiple_providers"
-
-	auth, err := Init(pepper, namespace)
+	auth := newTestAuth(pepper)
 	defer Cleanup(auth)
-	if err != nil {
-		t.Fatalf("Init failed: %v", err)
-	}
 
 	// Create user
 	username := "multiuser"
-	err = auth.CreateUser(CreateUserParams{
+	err := auth.CreateUser(CreateUserParams{
 		Username: username,
 		Password: "password123",
 	})

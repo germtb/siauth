@@ -18,11 +18,7 @@ func TestOIDCUserMappingStore(t *testing.T) {
 	os.Chdir(tmpDir)
 	defer os.Chdir(oldWd)
 
-	namespace := "test_oidc_mappings"
-	store, err := MakeOIDCUserMappingStore(namespace)
-	if err != nil {
-		t.Fatalf("Failed to create mapping store: %v", err)
-	}
+	store := NewOIDCUserMappingStore(NewMemoryStore())
 
 	if store == nil {
 		t.Fatal("Expected store to be created")
@@ -49,11 +45,7 @@ func TestLinkIdentity(t *testing.T) {
 	os.Chdir(tmpDir)
 	defer os.Chdir(oldWd)
 
-	namespace := "test_link_identity"
-	store, err := MakeOIDCUserMappingStore(namespace)
-	if err != nil {
-		t.Fatalf("Failed to create mapping store: %v", err)
-	}
+	store := NewOIDCUserMappingStore(NewMemoryStore())
 
 	// Link an identity
 	err = store.LinkIdentity("google", "google_user_123", "john_doe")
@@ -83,11 +75,7 @@ func TestLinkMultipleIdentities(t *testing.T) {
 	os.Chdir(tmpDir)
 	defer os.Chdir(oldWd)
 
-	namespace := "test_multiple_identities"
-	store, err := MakeOIDCUserMappingStore(namespace)
-	if err != nil {
-		t.Fatalf("Failed to create mapping store: %v", err)
-	}
+	store := NewOIDCUserMappingStore(NewMemoryStore())
 
 	// Link Google identity
 	err = store.LinkIdentity("google", "google_123", "alice")
@@ -153,11 +141,7 @@ func TestUnlinkIdentity(t *testing.T) {
 	os.Chdir(tmpDir)
 	defer os.Chdir(oldWd)
 
-	namespace := "test_unlink_identity"
-	store, err := MakeOIDCUserMappingStore(namespace)
-	if err != nil {
-		t.Fatalf("Failed to create mapping store: %v", err)
-	}
+	store := NewOIDCUserMappingStore(NewMemoryStore())
 
 	// Link an identity
 	err = store.LinkIdentity("google", "user_789", "bob")
@@ -215,11 +199,7 @@ func TestUpdateExistingMapping(t *testing.T) {
 	os.Chdir(tmpDir)
 	defer os.Chdir(oldWd)
 
-	namespace := "test_update_mapping"
-	store, err := MakeOIDCUserMappingStore(namespace)
-	if err != nil {
-		t.Fatalf("Failed to create mapping store: %v", err)
-	}
+	store := NewOIDCUserMappingStore(NewMemoryStore())
 
 	// Link identity to user1
 	err = store.LinkIdentity("google", "user_999", "user1")
@@ -255,11 +235,7 @@ func TestGetIdentitiesForNonexistentUser(t *testing.T) {
 	os.Chdir(tmpDir)
 	defer os.Chdir(oldWd)
 
-	namespace := "test_nonexistent_user"
-	store, err := MakeOIDCUserMappingStore(namespace)
-	if err != nil {
-		t.Fatalf("Failed to create mapping store: %v", err)
-	}
+	store := NewOIDCUserMappingStore(NewMemoryStore())
 
 	identities, err := store.GetIdentities("nonexistent_user")
 	if err != nil {
@@ -284,11 +260,7 @@ func TestGetIdentitiesIndexIsolation(t *testing.T) {
 	os.Chdir(tmpDir)
 	defer os.Chdir(oldWd)
 
-	namespace := "test_index_isolation"
-	store, err := MakeOIDCUserMappingStore(namespace)
-	if err != nil {
-		t.Fatalf("Failed to create mapping store: %v", err)
-	}
+	store := NewOIDCUserMappingStore(NewMemoryStore())
 
 	// Create identities for multiple users
 	users := []struct {
@@ -389,11 +361,7 @@ func TestGetIdentitiesAfterUnlink(t *testing.T) {
 	os.Chdir(tmpDir)
 	defer os.Chdir(oldWd)
 
-	namespace := "test_unlink_index"
-	store, err := MakeOIDCUserMappingStore(namespace)
-	if err != nil {
-		t.Fatalf("Failed to create mapping store: %v", err)
-	}
+	store := NewOIDCUserMappingStore(NewMemoryStore())
 
 	// Link multiple identities
 	store.LinkIdentity("google", "user_g1", "testuser")
@@ -443,11 +411,7 @@ func TestGetIdentitiesAfterRelink(t *testing.T) {
 	os.Chdir(tmpDir)
 	defer os.Chdir(oldWd)
 
-	namespace := "test_relink_index"
-	store, err := MakeOIDCUserMappingStore(namespace)
-	if err != nil {
-		t.Fatalf("Failed to create mapping store: %v", err)
-	}
+	store := NewOIDCUserMappingStore(NewMemoryStore())
 
 	// Link identity to user1
 	store.LinkIdentity("google", "shared_id", "user1")
@@ -493,11 +457,7 @@ func TestGetIdentitiesWithManyUsers(t *testing.T) {
 	os.Chdir(tmpDir)
 	defer os.Chdir(oldWd)
 
-	namespace := "test_many_users"
-	store, err := MakeOIDCUserMappingStore(namespace)
-	if err != nil {
-		t.Fatalf("Failed to create mapping store: %v", err)
-	}
+	store := NewOIDCUserMappingStore(NewMemoryStore())
 
 	// Create 50 users with 3 identities each
 	numUsers := 50
@@ -548,11 +508,7 @@ func TestGetIdentitiesSimilarUsernames(t *testing.T) {
 	os.Chdir(tmpDir)
 	defer os.Chdir(oldWd)
 
-	namespace := "test_similar_usernames"
-	store, err := MakeOIDCUserMappingStore(namespace)
-	if err != nil {
-		t.Fatalf("Failed to create mapping store: %v", err)
-	}
+	store := NewOIDCUserMappingStore(NewMemoryStore())
 
 	// Create users with similar names
 	similarUsers := []string{

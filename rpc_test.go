@@ -25,11 +25,7 @@ func postAuthRpc(srv *AuthRpcServer, path string, methodHeader string, msg proto
 }
 
 func TestRpcHardeningAndPathRouting(t *testing.T) {
-	root := t.TempDir()
-	auth, err := InitWithRoot([32]byte{1, 2, 3}, "test_rpc", root)
-	if err != nil {
-		t.Fatalf("InitWithRoot: %v", err)
-	}
+	auth := New([32]byte{1, 2, 3}, NewMemoryStore())
 	srv := &AuthRpcServer{Auth: auth, SecureCookies: true}
 
 	// Path-based routing POST /rpc/auth/Signup sets HttpOnly + Secure + SameSite=Lax (not None!)

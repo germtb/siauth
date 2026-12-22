@@ -8,106 +8,45 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"strings"
-	sync "sync"
 	"time"
 
-	"github.com/germtb/protodb"
 	"golang.org/x/crypto/bcrypt"
 )
 
-func resolveDBPath(root string, subdirs []string, name string) (string, error) {
-	if root == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		root = filepath.Join(home, ".siauth")
-	}
-	parts := append([]string{root}, subdirs...)
-	dir := filepath.Join(parts...)
-	return filepath.Join(dir, name+".db"), nil
-}
-
-func openDB(root string, subdirs []string, name string) (*protodb.Database, error) {
-	p, err := resolveDBPath(root, subdirs, name)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
-		return nil, err
-	}
-	return protodb.Init(p)
-}
-
 type User struct {
-	Id       int64  // autoincrement
-	Username string // unique
+	Id       int64
+	Username string
 	Email    *string
 	Name     *string
 	Number   *string
 }
 
 type Auth struct {
-	pepper     [32]byte
-	namespace  string
-	root       string
-	userDbs    map[string]*protodb.Database
-	mutex      sync.Mutex
-	tokenStore *protodb.Store[*Token]
-	codeStore  *protodb.Store[*AuthCode]
-
-	// OIDC support
+	pepper           [32]byte
+	store            Store
 	oidcProviders    map[string]*OIDCProvider
 	oidcUserMappings *OIDCUserMappingStore
 }
 
-func Init(
-	pepper [32]byte,
-	namespace string,
-	oidcProviders ...*OIDCProvider,
-) (*Auth, error) {
-	return InitWithRoot(pepper, namespace, "", oidcProviders...)
-}
-
-func InitWithRoot(
-	pepper [32]byte,
-	namespace string,
-	root string,
-	oidcProviders ...*OIDCProvider,
-) (*Auth, error) {
-	tokenDb, err := openDB(root, []string{namespace}, "tokens")
-
-	if err != nil {
-		return nil, err
-	}
-
-	oidcMappingStore, err := MakeOIDCUserMappingStoreWithRoot(namespace, root)
-	if err != nil {
-		return nil, err
-	}
-
-	// Build provider map from list
-	oidcProviderMap := make(map[string]*OIDCProvider)
+// New creates an Auth instance backed by the provided Store (e.g. NewSQLStore or NewMemoryStore).
+func New(pepper [32]byte, store Store, oidcProviders ...*OIDCProvider) *Auth {
+	oidcProviderMap := make(map[string]*OIDCProvider, len(oidcProviders))
 	for _, provider := range oidcProviders {
 		oidcProviderMap[provider.Name] = provider
 	}
-
 	return &Auth{
 		pepper:           pepper,
-		namespace:        namespace,
-		root:             root,
-		userDbs:          map[string]*protodb.Database{},
-		tokenStore:       protodb.MakeStore[*Token](tokenDb, nil),
-		codeStore:        protodb.MakeStore[*AuthCode](tokenDb, nil),
+		store:            store,
 		oidcProviders:    oidcProviderMap,
-		oidcUserMappings: oidcMappingStore,
-		mutex:            sync.Mutex{},
-	}, nil
+		oidcUserMappings: NewOIDCUserMappingStore(store),
+	}
+}
+
+// Close closes the underlying Store.
+func (auth *Auth) Close() error {
+	return auth.store.Close()
 }
 
 func (auth *Auth) applyPepper(password string) []byte {
@@ -117,12 +56,7 @@ func (auth *Auth) applyPepper(password string) []byte {
 }
 
 func (auth *Auth) HashPassword(password string) ([]byte, error) {
-	peppered := auth.applyPepper(password)
-	hash, err := bcrypt.GenerateFromPassword(peppered, bcrypt.DefaultCost)
-	if err != nil {
-		return nil, err
-	}
-	return hash, nil
+	return bcrypt.GenerateFromPassword(auth.applyPepper(password), bcrypt.DefaultCost)
 }
 
 type CreateUserParams struct {
@@ -135,71 +69,18 @@ type CreateUserParams struct {
 
 var ErrUserExists = errors.New("user already exists")
 
-func (auth *Auth) GetUserDatabase(username string) (*protodb.Database, error) {
-	auth.mutex.Lock()
-	db, ok := auth.userDbs[username]
-	auth.mutex.Unlock()
-
-	if ok {
-		return db, nil
-	}
-
-	db, err := openDB(auth.root, []string{auth.namespace, "users"}, username)
-
-	if err != nil {
-		return nil, err
-	}
-
-	auth.mutex.Lock()
-	existingDb, ok := auth.userDbs[username]
-	if !ok {
-		auth.userDbs[username] = db
-		existingDb = db
-	}
-	auth.mutex.Unlock()
-
-	return existingDb, nil
-}
-
-func (auth *Auth) GetUserStore(username string) (*protodb.Store[*ProtoUser], error) {
-	db, err := auth.GetUserDatabase(username)
-
-	if err != nil {
-		return nil, err
-	}
-
-	return protodb.MakeStore[*ProtoUser](db, nil), nil
-}
-
-// UserExists checks if a user has actually been created (not just auto-created by GetUserStore)
 func (auth *Auth) UserExists(username string) (bool, error) {
-	p, err := resolveDBPath(auth.root, []string{auth.namespace, "users"}, username)
-	if err != nil || !protodb.DatabaseExists(p) {
-		return false, err
-	}
-
-	// File exists, now check if there's an actual user record
-	store, err := auth.GetUserStore(username)
+	user, err := auth.store.GetUser(username)
 	if err != nil {
 		return false, err
 	}
-
-	user, err := store.Get(username)
-	if err != nil {
-		return false, err
-	}
-
 	return user != nil, nil
 }
 
 func validateUsername(username string) bool {
-	// Add your username validation logic here.
-	// For example, check length, allowed characters, etc.
 	if len(username) < 3 || len(username) > 30 {
 		return false
 	}
-
-	// only has alphanumeric characters and underscores
 	for _, char := range username {
 		if !(char >= 'a' && char <= 'z') &&
 			!(char >= 'A' && char <= 'Z') &&
@@ -208,7 +89,6 @@ func validateUsername(username string) bool {
 			return false
 		}
 	}
-
 	return true
 }
 
@@ -218,18 +98,11 @@ func (auth *Auth) CreateUser(params CreateUserParams) error {
 	if !validateUsername(params.Username) {
 		return ErrInvalidUsername
 	}
-
-	store, err := auth.GetUserStore(params.Username)
-
+	existing, err := auth.store.GetUser(params.Username)
 	if err != nil {
 		return err
 	}
-
-	existing_user, err := store.Get(params.Username)
-	if err != nil {
-		return err
-	}
-	if existing_user != nil {
+	if existing != nil {
 		return ErrUserExists
 	}
 
@@ -238,105 +111,70 @@ func (auth *Auth) CreateUser(params CreateUserParams) error {
 		return err
 	}
 
-	protoUser := ProtoUser{
+	return auth.store.PutUser(&ProtoUser{
 		Username:     params.Username,
 		PasswordHash: hash,
 		Name:         params.Name,
 		Email:        params.Email,
 		Number:       params.Number,
-	}
-
-	return store.Upsert(protodb.StoreEntryInput[*ProtoUser]{
-		Key:      params.Username,
-		Value:    &protoUser,
-		Grouping: params.Username,
 	})
 }
 
 var ErrMissingToken = errors.New("missing token")
 var ErrExpiredToken = errors.New("expired token")
 
-func (auth *Auth) ValidateToken(
-	authCode string,
-) (*Token, error) {
-	token, err := auth.tokenStore.Get(authCode)
-
+func (auth *Auth) ValidateToken(authCode string) (*Token, error) {
+	token, err := auth.store.GetToken(authCode)
 	if err != nil {
 		return nil, err
 	}
-
 	if token == nil {
 		return nil, ErrMissingToken
 	}
 
 	now := time.Now().UnixMilli()
 	if now > token.Expiry {
-		go auth.tokenStore.Delete(authCode)
+		_ = auth.store.DeleteToken(authCode)
 		return nil, ErrExpiredToken
 	}
 
-	// Always refresh the token on valid use
+	// Refresh sliding expiry on valid use
 	token.Expiry = time.Now().Add(24 * time.Hour).UnixMilli()
-	err = auth.tokenStore.Upsert(protodb.StoreEntryInput[*Token]{
-		Key:      token.Code,
-		Value:    token,
-		Grouping: token.Username,
-	})
-	if err != nil {
-		// Log error but still return the valid token
-		log.Printf("Warning: failed to refresh token: %v", err)
+	if err := auth.store.PutToken(token.Code, token); err != nil {
+		slog.Warn("Failed to refresh token", "error", err)
 	}
-
 	return token, nil
 }
 
 var ErrInvalidToken = errors.New("invalid token")
 
-func (auth *Auth) RevokeToken(
-	authCode string,
-) error {
+func (auth *Auth) RevokeToken(authCode string) error {
 	token, err := auth.ValidateToken(authCode)
 	if err != nil {
 		return err
 	}
-
 	if token == nil {
 		return ErrInvalidToken
 	}
-
-	return auth.tokenStore.Delete(token.Code)
+	return auth.store.DeleteToken(token.Code)
 }
 
-func (auth *Auth) RegenerateToken(
-	authCode string,
-) (*Token, error) {
+func (auth *Auth) RegenerateToken(authCode string) (*Token, error) {
 	token, err := auth.ValidateToken(authCode)
-
 	if err != nil {
 		return nil, err
 	}
-
-	err = auth.tokenStore.Delete(authCode)
-
-	if err != nil {
+	if err := auth.store.DeleteToken(authCode); err != nil {
 		return nil, err
 	}
-
-	newToken, err := auth.GenerateToken(token.Username)
-
-	if err != nil {
-		return nil, err
-	}
-
-	return newToken, nil
+	return auth.GenerateToken(token.Username)
 }
 
-func (auth *Auth) GenerateAuthCode(username string, clientID string, redirectURI string, codeChallenge *string) (*AuthCode, error) {
+func (auth *Auth) GenerateAuthCode(username, clientID, redirectURI string, codeChallenge *string) (*AuthCode, error) {
 	code, err := generateRandomToken()
 	if err != nil {
 		return nil, err
 	}
-
 	authCode := &AuthCode{
 		Code:          code,
 		ClientId:      clientID,
@@ -346,10 +184,7 @@ func (auth *Auth) GenerateAuthCode(username string, clientID string, redirectURI
 		Expiry:        time.Now().Add(5 * time.Minute).UnixMilli(),
 		Used:          false,
 	}
-
-	// Upsert into a store keyed like "code:"+code OR use a separate store
-	err = auth.codeStore.Upsert(protodb.StoreEntryInput[*AuthCode]{Key: code, Value: authCode})
-	if err != nil {
+	if err := auth.store.PutAuthCode(authCode); err != nil {
 		return nil, err
 	}
 	return authCode, nil
@@ -358,53 +193,28 @@ func (auth *Auth) GenerateAuthCode(username string, clientID string, redirectURI
 var ErrUserNotFound = errors.New("user not found")
 var ErrInvalidCredentials = errors.New("invalid credentials")
 
-func (auth *Auth) ValidatePassword(
-	username string,
-	password string,
-) (bool, error) {
-	store, err := auth.GetUserStore(username)
-
+func (auth *Auth) ValidatePassword(username, password string) (bool, error) {
+	user, err := auth.store.GetUser(username)
 	if err != nil {
 		return false, err
 	}
-	user, err := store.Get(username)
-
-	if err != nil {
-		return false, err
-	}
-
 	if user == nil {
 		return false, ErrUserNotFound
 	}
-
-	peppered := auth.applyPepper(password)
-	err = bcrypt.CompareHashAndPassword(user.PasswordHash, peppered)
-
-	if err != nil {
+	if err := bcrypt.CompareHashAndPassword(user.PasswordHash, auth.applyPepper(password)); err != nil {
 		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
 			return false, ErrInvalidCredentials
 		}
 		return false, err
 	}
-
 	return true, nil
 }
 
-func (auth *Auth) GenerateToken(
-	username string,
-) (*Token, error) {
-	store, err := auth.GetUserStore(username)
-
+func (auth *Auth) GenerateToken(username string) (*Token, error) {
+	user, err := auth.store.GetUser(username)
 	if err != nil {
 		return nil, err
 	}
-
-	user, err := store.Get(username)
-
-	if err != nil {
-		return nil, err
-	}
-
 	if user == nil {
 		return nil, ErrUserNotFound
 	}
@@ -414,52 +224,30 @@ func (auth *Auth) GenerateToken(
 		return nil, err
 	}
 
-	duration := 24 * time.Hour
-
 	token := &Token{
 		Code:     code,
 		Username: username,
-		Expiry:   time.Now().Add(duration).UnixMilli(),
+		Expiry:   time.Now().Add(24 * time.Hour).UnixMilli(),
 	}
-
-	err = auth.tokenStore.Upsert(protodb.StoreEntryInput[*Token]{
-		Key:      token.Code,
-		Value:    token,
-		Grouping: username,
-	})
-
-	if err != nil {
+	if err := auth.store.PutToken(token.Code, token); err != nil {
 		return nil, err
 	}
-
 	return token, nil
 }
 
 func generateRandomToken() (string, error) {
-	bytes := make([]byte, 32)
-	if _, err := rand.Read(bytes); err != nil {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	return base64.RawURLEncoding.EncodeToString(bytes), nil
+	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 func (auth *Auth) DeleteUser(username string) error {
-	// Delete the file
-	store, err := auth.GetUserStore(username)
-
-	if err != nil {
+	if err := auth.store.DeleteUser(username); err != nil {
 		return err
 	}
-
-	err = store.DropParentDb()
-
-	if err != nil {
-		return err
-	}
-
-	auth.tokenStore.DeleteByGrouping(username)
-
-	return err
+	return auth.store.DeleteUserTokens(username)
 }
 
 func (auth *Auth) ChangePassword(username, oldPassword, newPassword string) error {
@@ -470,18 +258,11 @@ func (auth *Auth) ChangePassword(username, oldPassword, newPassword string) erro
 	if !valid {
 		return ErrInvalidCredentials
 	}
-
 	return auth.ResetPassword(username, newPassword)
 }
 
 func (auth *Auth) GeneratePasswordResetToken(username string) (*Token, error) {
-	store, err := auth.GetUserStore(username)
-	if err != nil {
-		return nil, err
-	}
-
-	// First, check if the user exists.
-	user, err := store.Get(username)
+	user, err := auth.store.GetUser(username)
 	if err != nil {
 		return nil, err
 	}
@@ -493,21 +274,12 @@ func (auth *Auth) GeneratePasswordResetToken(username string) (*Token, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	duration := 15 * time.Minute
 	token := &Token{
 		Code:     code,
 		Username: username,
-		Expiry:   time.Now().Add(duration).UnixMilli(),
+		Expiry:   time.Now().Add(15 * time.Minute).UnixMilli(),
 	}
-
-	resetKey := username + "-reset"
-	err = auth.tokenStore.Upsert(protodb.StoreEntryInput[*Token]{
-		Key:      resetKey,
-		Value:    token,
-		Grouping: username,
-	})
-	if err != nil {
+	if err := auth.store.PutToken(username+"-reset", token); err != nil {
 		return nil, err
 	}
 	return token, nil
@@ -515,32 +287,23 @@ func (auth *Auth) GeneratePasswordResetToken(username string) (*Token, error) {
 
 func (auth *Auth) ResetPasswordWithToken(username, tokenValue, newPassword string) error {
 	resetKey := username + "-reset"
-	storedToken, err := auth.tokenStore.Get(resetKey)
+	storedToken, err := auth.store.GetToken(resetKey)
 	if err != nil {
 		return err
 	}
 	if storedToken == nil {
 		return ErrMissingToken
 	}
-
 	if !hmac.Equal([]byte(storedToken.Code), []byte(tokenValue)) {
 		return ErrInvalidToken
 	}
-
 	if time.Now().UnixMilli() > storedToken.Expiry {
 		return ErrExpiredToken
 	}
-
-	err = auth.ResetPassword(username, newPassword)
-	if err != nil {
+	if err := auth.ResetPassword(username, newPassword); err != nil {
 		return err
 	}
-
-	err = auth.tokenStore.Delete(resetKey)
-	if err != nil {
-		// Log this error, but don't return it to the user, as the password change was successful.
-		log.Printf("Failed to delete password reset token for %s: %v", username, err)
-	}
+	_ = auth.store.DeleteToken(resetKey)
 	return nil
 }
 
@@ -549,15 +312,7 @@ func (auth *Auth) ResetPassword(username, newPassword string) error {
 	if err != nil {
 		return err
 	}
-
-	store, err := auth.GetUserStore(username)
-
-	if err != nil {
-		return err
-	}
-
-	// fetch user entry
-	protoUser, err := store.Get(username)
+	protoUser, err := auth.store.GetUser(username)
 	if err != nil {
 		return err
 	}
@@ -566,23 +321,17 @@ func (auth *Auth) ResetPassword(username, newPassword string) error {
 	}
 
 	protoUser.PasswordHash = hash
-
-	// drop all existing tokens for this user
-	go auth.tokenStore.DeleteByGrouping(username)
-
-	return store.Upsert(protodb.StoreEntryInput[*ProtoUser]{
-		Key:   username,
-		Value: protoUser,
-	})
+	if err := auth.store.PutUser(protoUser); err != nil {
+		return err
+	}
+	_ = auth.store.DeleteUserTokens(username)
+	return nil
 }
 
 func validatePKCE(codeVerifier *string, codeChallenge string) bool {
-	// compute S256: base64url(sha256(code_verifier))
 	hash := sha256.Sum256([]byte(*codeVerifier))
-	computedChallenge := base64.RawURLEncoding.EncodeToString(hash[:])
-
-	// compare in constant time with codeChallenge
-	return hmac.Equal([]byte(computedChallenge), []byte(codeChallenge))
+	computed := base64.RawURLEncoding.EncodeToString(hash[:])
+	return hmac.Equal([]byte(computed), []byte(codeChallenge))
 }
 
 /////////////////////
@@ -590,96 +339,47 @@ func validatePKCE(codeVerifier *string, codeChallenge string) bool {
 /////////////////////
 
 func (auth *Auth) Signup(params CreateUserParams) (*Token, error) {
-	err := auth.CreateUser(params)
-
-	if err != nil {
+	if err := auth.CreateUser(params); err != nil {
 		return nil, err
 	}
-
-	token, err := auth.GenerateToken(params.Username)
-
-	if err != nil {
-		return nil, err
-	}
-
-	return token, nil
+	return auth.GenerateToken(params.Username)
 }
 
-func (auth *Auth) Login(username string, password string) (*Token, error) {
+func (auth *Auth) Login(username, password string) (*Token, error) {
 	valid, err := auth.ValidatePassword(username, password)
-
 	if err != nil {
 		return nil, err
 	}
-
 	if !valid {
 		return nil, ErrInvalidCredentials
 	}
-
-	token, err := auth.GenerateToken(username)
-
-	if err != nil {
-		return nil, err
-	}
-
-	return token, nil
+	return auth.GenerateToken(username)
 }
 
-func (auth *Auth) Logout(username string) error {
-	return auth.RevokeToken(username)
+func (auth *Auth) Logout(tokenCode string) error {
+	return auth.RevokeToken(tokenCode)
 }
 
-func (auth *Auth) ChangePasswordAndGenerateToken(
-	username string, oldPassword string, newPassword string,
-) (*Token, error) {
-	valid, err := auth.ValidatePassword(username, oldPassword)
-
-	if err != nil {
+func (auth *Auth) ChangePasswordAndGenerateToken(username, oldPassword, newPassword string) (*Token, error) {
+	if err := auth.ChangePassword(username, oldPassword, newPassword); err != nil {
 		return nil, err
 	}
-
-	if !valid {
-		return nil, ErrInvalidCredentials
-	}
-
-	err = auth.ResetPassword(username, newPassword)
-
-	if err != nil {
-		return nil, err
-	}
-
-	token, err := auth.GenerateToken(username)
-
-	if err != nil {
-		return nil, err
-	}
-
-	return token, nil
+	return auth.GenerateToken(username)
 }
 
-func (auth *Auth) ResetPasswordAndGenerateToken(username string, newPassword string) (*Token, error) {
-	err := auth.ResetPassword(username, newPassword)
-	if err != nil {
+func (auth *Auth) ResetPasswordAndGenerateToken(username, newPassword string) (*Token, error) {
+	if err := auth.ResetPassword(username, newPassword); err != nil {
 		return nil, err
 	}
-
-	token, err := auth.GenerateToken(username)
-	if err != nil {
-		return nil, err
-	}
-
-	return token, nil
+	return auth.GenerateToken(username)
 }
 
 func (auth *Auth) GetTokensByUsername(username string) ([]*Token, error) {
-	return auth.tokenStore.Query().
-		Grouping(username).
-		Exec()
+	return auth.store.ListUserTokens(username)
 }
 
-func (auth *Auth) ExchangeAuthCode(code string, clientID string, redirectURI string, codeVerifier *string) (*Token, error) {
-	// 1. Fetch stored auth code
-	authCode, err := auth.codeStore.Get(code)
+func (auth *Auth) ExchangeAuthCode(code, clientID, redirectURI string, codeVerifier *string) (*Token, error) {
+	authCode, err := auth.store.GetAuthCode(code)
 	if err != nil {
 		return nil, err
 	}
@@ -690,14 +390,12 @@ func (auth *Auth) ExchangeAuthCode(code string, clientID string, redirectURI str
 		return nil, errors.New("code already used")
 	}
 	if time.Now().UnixMilli() > authCode.Expiry {
-		go auth.codeStore.Delete(code)
+		_ = auth.store.DeleteAuthCode(code)
 		return nil, ErrExpiredToken
 	}
 	if authCode.ClientId != clientID || authCode.RedirectUri != redirectURI {
 		return nil, errors.New("invalid_client_or_redirect")
 	}
-
-	// 2. If PKCE used, validate code_verifier -> code_challenge
 	if authCode.CodeChallenge != nil {
 		if codeVerifier == nil {
 			return nil, errors.New("missing PKCE verifier")
@@ -707,42 +405,27 @@ func (auth *Auth) ExchangeAuthCode(code string, clientID string, redirectURI str
 		}
 	}
 
-	// 3. Mark as used (or delete immediately)
-	go auth.codeStore.Delete(code) // single-use
-
-	// 4. Issue tokens
-	access, err := auth.GenerateToken(authCode.Username) // adjust to shorter expiry
-	if err != nil {
-		return nil, err
-	}
-	return access, nil
+	_ = auth.store.DeleteAuthCode(code)
+	return auth.GenerateToken(authCode.Username)
 }
 
-// LoginWithOIDC performs OIDC login and returns a token
-// Creates user on first login (JIT provisioning)
-func (auth *Auth) LoginWithOIDC(ctx context.Context, provider *OIDCProvider, code string, codeVerifier *string, redirectURI *string) (*Token, *OIDCUserInfo, error) {
-	// 1. Exchange code for user info
+// LoginWithOIDC performs OIDC login with JIT user provisioning and returns a session token.
+func (auth *Auth) LoginWithOIDC(ctx context.Context, provider *OIDCProvider, code string, codeVerifier, redirectURI *string) (*Token, *OIDCUserInfo, error) {
 	userInfo, err := provider.ExchangeCode(ctx, code, codeVerifier, redirectURI)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to exchange OIDC code: %w", err)
 	}
-
-	// Check email verification (security best practice)
 	if !userInfo.EmailVerified && userInfo.Email != "" {
 		slog.Warn("OIDC login with unverified email", "provider", provider.Name, "email", userInfo.Email)
 	}
 
-	// 2. Check if OIDC identity is already mapped
 	username, err := auth.oidcUserMappings.GetUsername(provider.Name, userInfo.Sub)
 	if err != nil && !errors.Is(err, ErrOIDCMappingNotFound) {
 		return nil, nil, err
 	}
 
-	// 3. If not mapped, create new user (JIT provisioning)
 	if username == "" {
 		username = generateUsernameFromEmail(userInfo.Email)
-
-		// Create user without password (OIDC-only account)
 		randomPassword := generateRandomPassword()
 		err := auth.CreateUser(CreateUserParams{
 			Username: username,
@@ -750,8 +433,6 @@ func (auth *Auth) LoginWithOIDC(ctx context.Context, provider *OIDCProvider, cod
 			Email:    &userInfo.Email,
 			Name:     &userInfo.Name,
 		})
-
-		// If username collision, try with suffix
 		if errors.Is(err, ErrUserExists) {
 			for i := 1; i < 100; i++ {
 				username = fmt.Sprintf("%s%d", generateUsernameFromEmail(userInfo.Email), i)
@@ -766,74 +447,56 @@ func (auth *Auth) LoginWithOIDC(ctx context.Context, provider *OIDCProvider, cod
 				}
 			}
 		}
-
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to create user: %w", err)
 		}
-
 		slog.Info("Created user via OIDC JIT provisioning", "provider", provider.Name, "username", username, "email", userInfo.Email)
-
-		// Link OIDC identity to new user
-		err = auth.oidcUserMappings.LinkIdentity(provider.Name, userInfo.Sub, username)
-		if err != nil {
+		if err := auth.oidcUserMappings.LinkIdentity(provider.Name, userInfo.Sub, username); err != nil {
 			return nil, nil, fmt.Errorf("failed to link OIDC identity: %w", err)
 		}
 	}
 
-	// 4. Generate token
 	token, err := auth.GenerateToken(username)
 	if err != nil {
 		return nil, nil, err
 	}
-
 	return token, userInfo, nil
 }
 
-// generateUsernameFromEmail extracts username from email and sanitizes it
 func generateUsernameFromEmail(email string) string {
-	// Extract username from email
 	parts := strings.Split(email, "@")
 	if len(parts) == 0 {
 		return "user_" + generateRandomString(8)
 	}
-
-	username := strings.ToLower(parts[0])
-
-	// Replace invalid chars with underscore
-	username = strings.Map(func(r rune) rune {
+	username := strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
 			return r
 		}
 		return '_'
-	}, username)
+	}, strings.ToLower(parts[0]))
 
-	// Ensure valid length
 	if len(username) < 3 {
 		username = username + "_user"
 	}
 	if len(username) > 20 {
 		username = username[:20]
 	}
-
 	return username
 }
 
-// generateRandomPassword generates a secure random password for OIDC-only accounts
 func generateRandomPassword() string {
-	bytes := make([]byte, 32)
-	secureRandom(bytes)
-	return base64.RawURLEncoding.EncodeToString(bytes)
+	b := make([]byte, 32)
+	_ = secureRandom(b)
+	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// generateRandomString generates a random alphanumeric string of given length
 func generateRandomString(length int) string {
-	bytes := make([]byte, length)
-	secureRandom(bytes)
-	return base64.RawURLEncoding.EncodeToString(bytes)[:length]
+	b := make([]byte, length)
+	_ = secureRandom(b)
+	return base64.RawURLEncoding.EncodeToString(b)[:length]
 }
 
-// secureRandom fills the byte slice with cryptographically secure random bytes
-func secureRandom(bytes []byte) error {
-	_, err := rand.Read(bytes)
+func secureRandom(b []byte) error {
+	_, err := rand.Read(b)
 	return err
 }
